@@ -1,0 +1,56 @@
+# Не даёт бесплатному проекту Supabase уйти на паузу (пауза после ~7 дней без запросов).
+# Раз в день вызывает MCP-инструмент thought_stats: запрос проходит Edge Function → Postgres,
+# поэтому засчитывается как активность и заодно проверяет, что вся цепочка жива.
+name: Open Brain keep-alive
+
+on:
+  schedule:
+    - cron: "0 6 * * *"   # пинг каждый день в 06:00 UTC
+    - cron: "0 7 1 * *"   # 1-го числа: пустой коммит, чтобы GitHub не выключил расписание (правило 60 дней)
+  workflow_dispatch:       # кнопка ручного запуска в Actions
+
+permissions:
+  contents: write
+
+jobs:
+  ping:
+    if: github.event.schedule != '0 7 1 * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ping Open Brain MCP (thought_stats)
+        env:
+          PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+          MCP_KEY: ${{ secrets.MCP_ACCESS_KEY }}
+        run: |
+          if [ -z "$PROJECT_REF" ] || [ -z "$MCP_KEY" ]; then
+            echo "::error::Не заданы секреты SUPABASE_PROJECT_REF и/или MCP_ACCESS_KEY"
+            exit 1
+          fi
+
+          response=$(curl -fsS --retry 3 --retry-delay 30 --max-time 60 \
+            -X POST "https://${PROJECT_REF}.supabase.co/functions/v1/open-brain-mcp" \
+            -H "Content-Type: application/json" \
+            -H "Accept: application/json, text/event-stream" \
+            -H "x-brain-key: ${MCP_KEY}" \
+            -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"thought_stats","arguments":{}}}')
+
+          if ! echo "$response" | grep -q 'total'; then
+            echo "::error::Неожиданный ответ MCP-сервера:"
+            echo "$response" | head -c 500
+            exit 1
+          fi
+
+          echo "OK — Open Brain отвечает"
+
+  keepalive-commit:
+    if: github.event.schedule == '0 7 1 * *'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Empty commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git commit --allow-empty -m "chore: keep-alive $(date -u +%Y-%m-%d)"
+          git push
